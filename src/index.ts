@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
@@ -26,6 +29,16 @@ const PROVIDER = 'openai-codex'
 const REPLAY_KIND = 'codex-app-server'
 /** Prompt used when a rebuilt Codex thread already carries the pending tool output. */
 const CONTINUATION = 'Continue based on the tool results above.'
+/** Codex reserves the `mcp__` tool-name prefix; escaped names map back on calls. */
+const ESCAPED_MCP = 'dsh_mcp__'
+
+function wireToolName(name: string): string {
+  return name.startsWith('mcp__') ? `${ESCAPED_MCP}${name.slice('mcp__'.length)}` : name
+}
+
+function plainToolName(name: string): string {
+  return name.startsWith(ESCAPED_MCP) ? `mcp__${name.slice(ESCAPED_MCP.length)}` : name
+}
 
 interface PendingToolCall {
   requestId: string | number
@@ -41,6 +54,8 @@ interface Session {
   pending: PendingToolCall[]
   backlog: ServerEvent[]
   turnId?: string
+  /** Last non-fatal diagnostic Codex reported during the turn. */
+  lastError?: string
 }
 
 /** A message-shaped value accepted from either durable history or a one-shot input. */
@@ -86,7 +101,7 @@ function toolResults(options: GenerateOptions): Map<string, ToolResultMessage> {
 function toolSpec(options: GenerateOptions): Record<string, unknown>[] {
   return (options.tools ?? []).map(tool => ({
     type: 'function',
-    name: tool.name,
+    name: wireToolName(tool.name),
     description: tool.description,
     inputSchema: tool.parameters,
   }))
@@ -129,7 +144,7 @@ function historyItems(history: readonly MessageLike[]): Record<string, unknown>[
       if (text.length > 0) items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
       for (const block of message.content) {
         if (block.type !== 'tool-call') continue
-        items.push({ type: 'function_call', name: block.name, arguments: block.arguments, call_id: block.id })
+        items.push({ type: 'function_call', name: wireToolName(block.name), arguments: block.arguments, call_id: block.id })
       }
       continue
     }
@@ -296,7 +311,10 @@ export class CodexAppServerAdapter extends LlmAdapter {
   ): Promise<Session> {
     const threadId = await this.server.startThread({
       model: options.model,
-      cwd: process.cwd(),
+      // Codex only uses this directory for its own (disabled) sandbox; a
+      // neutral writable directory keeps it valid even when the harness runs
+      // from a read-only installation folder.
+      cwd: tmpdir(),
       approvalPolicy: 'never',
       sandbox: 'read-only',
       // A persisted thread can be resumed after a Harness or app-server restart,
@@ -384,7 +402,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
       if (event.requestId === undefined || typeof callId !== 'string' || typeof tool !== 'string') {
         throw new LlmError('Malformed Codex dynamic tool request', 'MALFORMED_RESPONSE')
       }
-      calls.push({ requestId: event.requestId, callId, name: tool, arguments: args })
+      calls.push({ requestId: event.requestId, callId, name: plainToolName(tool), arguments: args })
     }
     add(first)
 
@@ -411,23 +429,33 @@ export class CodexAppServerAdapter extends LlmAdapter {
   }
 
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    if (options.stop !== undefined || options.temperature !== undefined || options.maxTokens !== undefined) {
-      throw new LlmError('Codex app-server does not expose stop, temperature, or maxTokens per turn', 'UNSUPPORTED_OPTION')
-    }
+    // Codex has no per-turn stop/temperature/maxTokens control. The harness may
+    // fill maxTokens from session settings, so these are accepted and ignored
+    // rather than failing an otherwise serviceable request.
     if (options.messages.some(message => message.content.some(block => block.type === 'image'))) {
       throw new LlmError('Codex app-server image bridging is not implemented', 'UNSUPPORTED_CONTENT')
     }
 
-    const session = await this.session(options)
-    if (session.pending.length > 0) {
-      await this.resumeTools(session, options)
-    } else {
-      const { prompt } = splitTurn(options)
-      session.turnId = await this.server.startTurn(session.threadId, {
-        model: options.model,
-        ...options.reasoningEffort === undefined ? {} : { effort: String(options.reasoningEffort) },
-        input: [{ type: 'text', text: prompt.length > 0 ? prompt : CONTINUATION }],
-      })
+    let session: Session
+    try {
+      session = await this.session(options)
+      if (session.pending.length > 0) {
+        await this.resumeTools(session, options)
+      } else {
+        const { prompt } = splitTurn(options)
+        session.turnId = await this.server.startTurn(session.threadId, {
+          model: options.model,
+          ...options.reasoningEffort === undefined ? {} : { effort: String(options.reasoningEffort) },
+          input: [{ type: 'text', text: prompt.length > 0 ? prompt : CONTINUATION }],
+        })
+      }
+    } catch (error) {
+      try {
+        appendFileSync(join(tmpdir(), 'dsh-openai-oauth-errors.log'), `${new Date().toISOString()} setup ${String((error as Error)?.message ?? error)}\n`)
+      } catch {
+        // Diagnostics must never replace the real failure.
+      }
+      throw error
     }
 
     let nextIndex = 0
@@ -499,14 +527,18 @@ export class CodexAppServerAdapter extends LlmAdapter {
         }
         if (event.method === 'error') {
           const detail = event.params.error as Record<string, unknown> | undefined
-          const message = String(detail?.message ?? 'Codex turn failed')
-          throw new LlmError(message, failureCode(message))
+          // Codex reports transient transport retries ("Reconnecting... n/5")
+          // as `error` notifications while the turn keeps running. Treat them as
+          // diagnostics; a fatal failure arrives as `turn/completed` with status
+          // `failed`.
+          session.lastError = String(detail?.message ?? 'Codex reported an error')
+          continue
         }
         if (event.method === 'turn/completed') {
           const turn = event.params.turn as Record<string, unknown>
           if (turn.status === 'failed') {
             const error = turn.error as Record<string, unknown> | undefined
-            const message = String(error?.message ?? 'Codex turn failed')
+            const message = String(error?.message ?? session.lastError ?? 'Codex turn failed')
             throw new LlmError(message, failureCode(message))
           }
           yield {
@@ -522,6 +554,11 @@ export class CodexAppServerAdapter extends LlmAdapter {
     } catch (error) {
       if (options.signal?.aborted && session.turnId !== undefined) {
         await this.server.interrupt(session.threadId, session.turnId).catch(() => {})
+      }
+      try {
+        appendFileSync(join(tmpdir(), 'dsh-openai-oauth-errors.log'), `${new Date().toISOString()} ${String((error as Error)?.message ?? error)}\n`)
+      } catch {
+        // Diagnostics must never replace the real failure.
       }
       throw error
     }

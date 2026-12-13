@@ -157,3 +157,14 @@ test('sign-out is refused for the shared official Codex home', async () => {
   await assert.rejects(server.logout(), /disabled/)
   server.close()
 })
+
+test('escapes the reserved mcp__ tool-name prefix for Codex', async () => {
+  const server = new FakeServer(completion('ok'))
+  const adapter = new CodexAppServerAdapter(server)
+  const tool = { name: 'mcp__1c__read', description: 'read', parameters: { type: 'object' } }
+  await Array.fromAsync(adapter.stream({
+    provider: 'openai-codex', model: 'gpt-6.3-astra', sessionId: 's4', tools: [tool],
+    messages: [user('u1', 'hi')],
+  }))
+  assert.equal(server.threadInput.dynamicTools[0].name, 'dsh_mcp__1c__read')
+})

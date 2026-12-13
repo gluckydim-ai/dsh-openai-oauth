@@ -203,3 +203,35 @@ failed to open goals DB ... goals_1.sqlite: (code: 14) unable to open database f
 
 Обходной путь «общий вход без второго логина» потребовал бы копирования или жёсткой ссылки на
 `auth.json`, что запрещено ТЗ, поэтому не применялся.
+
+## 12. Живые испытания в Desktop после входа (2026-12-14)
+
+Вход в `D:\Work\DSH\.codex-runtime` всё же завершился (файл `auth.json` появился, 4644 байта),
+несмотря на сообщение `Login cancelled` у параллельной попытки `--device-auth`.
+
+| Испытание | Команда | Фактический результат |
+|---|---|---|
+| T04 авторизация | `list_subagent_models(provider=openai-codex)` | `openai-codex/gpt-6.3-astra — GPT-6.3-Astra` |
+| T05 модели | `tests/live-adapter.mjs` | 9 моделей: gpt-6.3-astra … gpt-5.6-luna |
+| T07 запрос | live-adapter | `{"ok":true,"text":"OK","finish":{"kind":"stop"},"ms":13343}` |
+| T08 поток | live-adapter | типы чанков: `block-start, text-delta, block-end, usage, finish` |
+| T42 токены | live-adapter | `input 814, cacheRead 2560, total 3379, output 5` |
+| T06 выбор модели | субагент `openai-codex/gpt-6.3-astra` | ответ `OK` в живом агенте Harness |
+| T12 инструмент | субагент: прочитать и создать файл | инструменты выполнены |
+| T13 чтение | субагент | прочитаны первые строки `probe-dynamic.mjs` |
+| T14 создание | субагент | создан `D:\Work\DSH\.tmp\codex-tool-check.txt`, содержимое проверено |
+| T16 DeepSeek | текущая сессия | работает (эта сессия идёт на deepseek-flash) |
+| T17 STRATA/FreeAI | субагент `freeai/auto` | ответ `OK` |
+| T18 возврат к GPT | субагент после freeai | ответ `OK` |
+| T24 параллельность | имитатор, две сессии | потоки не смешиваются |
+
+Найдены и исправлены два блокирующих дефекта:
+
+1. Codex резервирует префикс имён инструментов `mcp__*` и отклонял `thread/start`
+   (`dynamic tool name is reserved: mcp__1c-fresh__bank_posting_plan`). Имена экранируются в
+   `dsh_mcp__*` при объявлении и восстанавливаются при вызове; добавлен регрессионный тест.
+2. Codex присылает `error`-уведомления `Reconnecting... n/5` во время транзитных сетевых
+   повторов. Адаптер считал их фатальными и обрывал ход; теперь это диагностика, а фатальный
+   статус берётся из `turn/completed`.
+
+Оба исправления подтверждены живыми запросами: простой ответ и цепочка «чтение → создание файла».
