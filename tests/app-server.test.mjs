@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 
@@ -15,12 +16,12 @@ test('starts Codex from its isolated home without loading Harness project config
   await writeFile(join(workspace, '.codex', 'config.toml'), 'model = "gpt-5.6-sol"\n')
 
   try {
-    const appServer = resolve('lib/app-server.js')
+    const appServer = pathToFileURL(resolve('lib/app-server.js')).href
     const script = `
       const { AppServer } = await import(${JSON.stringify(appServer)});
       const server = new AppServer();
       await server.start();
-      server.close();
+      await server.stop();
     `
     const { stderr } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', script], {
       cwd: workspace,

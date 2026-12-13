@@ -1,30 +1,51 @@
 import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'))
+const isWindows = process.platform === 'win32'
+
+/** Create a fake package manager that records its arguments. */
+async function fakeNpx(bin, log) {
+  await mkdir(bin, { recursive: true })
+  if (isWindows) {
+    await writeFile(join(bin, 'npx.cmd'), '@echo off\r\necho %* >> "%FAKE_NPX_LOG%"\r\n')
+  } else {
+    const npx = join(bin, 'npx')
+    await writeFile(npx, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\n')
+    await chmod(npx, 0o755)
+  }
+  return log
+}
+
+function env(root, bin, log) {
+  return {
+    ...process.env,
+    DSH_HOME: join(root, 'dsh'),
+    FAKE_NPX_LOG: log,
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+  }
+}
 
 test('global installer targets standard and existing profiles', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codex-global-'))
   const bin = join(root, 'bin')
   const log = join(root, 'npx.log')
   await mkdir(join(root, 'dsh', 'profiles', 'custom'), { recursive: true })
-  await mkdir(bin)
   await writeFile(join(root, 'dsh', 'profiles', 'custom', 'package.json'), '{"dependencies":{}}')
-  const npx = join(bin, 'npx')
-  await writeFile(npx, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\n')
-  await chmod(npx, 0o755)
+  await fakeNpx(bin, log)
 
   const result = spawnSync(process.execPath, ['lib/global.js', 'install'], {
     cwd: process.cwd(),
-    env: { ...process.env, DSH_HOME: join(root, 'dsh'), FAKE_NPX_LOG: log, PATH: `${bin}:${process.env.PATH}` },
+    env: env(root, bin, log),
     encoding: 'utf8',
+    timeout: 30_000,
   })
   assert.equal(result.status, 0, result.stderr)
-  const calls = (await readFile(log, 'utf8')).trim().split('\n')
+  const calls = (await readFile(log, 'utf8')).trim().split(/\r?\n/)
   assert.equal(calls.length, 3)
   assert(calls.some(line => line.includes(' --profile web add ')))
   assert(calls.some(line => line.includes(' --profile headless add ')))
@@ -37,20 +58,18 @@ test('global installer replaces the legacy package after adding the new package'
   const bin = join(root, 'bin')
   const log = join(root, 'npx.log')
   await mkdir(join(root, 'dsh', 'profiles', 'custom'), { recursive: true })
-  await mkdir(bin)
   await writeFile(join(root, 'dsh', 'profiles', 'custom', 'package.json'),
     '{"dependencies":{"dsh-llm-codex-app-server":"file:plugin"}}')
-  const npx = join(bin, 'npx')
-  await writeFile(npx, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\n')
-  await chmod(npx, 0o755)
+  await fakeNpx(bin, log)
 
   const result = spawnSync(process.execPath, ['lib/global.js', 'install'], {
     cwd: process.cwd(),
-    env: { ...process.env, DSH_HOME: join(root, 'dsh'), FAKE_NPX_LOG: log, PATH: `${bin}:${process.env.PATH}` },
+    env: env(root, bin, log),
     encoding: 'utf8',
+    timeout: 30_000,
   })
   assert.equal(result.status, 0, result.stderr)
-  const calls = (await readFile(log, 'utf8')).trim().split('\n')
+  const calls = (await readFile(log, 'utf8')).trim().split(/\r?\n/)
   const add = calls.findIndex(line => line.includes(` --profile custom add dsh-openai-oauth@${version}`))
   const remove = calls.findIndex(line => line.includes(' --profile custom remove dsh-llm-codex-app-server'))
   assert(add >= 0)
@@ -61,26 +80,24 @@ test('global uninstaller only targets profiles that contain the plugin', async (
   const root = await mkdtemp(join(tmpdir(), 'dsh-codex-uninstall-'))
   const bin = join(root, 'bin')
   const log = join(root, 'npx.log')
-  await mkdir(join(root, 'dsh', 'profiles', 'with-plugin'), { recursive: true })
-  await mkdir(join(root, 'dsh', 'profiles', 'with-new-plugin'), { recursive: true })
-  await mkdir(join(root, 'dsh', 'profiles', 'without-plugin'), { recursive: true })
-  await mkdir(bin)
+  for (const name of ['with-plugin', 'with-new-plugin', 'without-plugin']) {
+    await mkdir(join(root, 'dsh', 'profiles', name), { recursive: true })
+  }
   await writeFile(join(root, 'dsh', 'profiles', 'with-plugin', 'package.json'),
     '{"dependencies":{"dsh-llm-codex-app-server":"file:plugin"}}')
   await writeFile(join(root, 'dsh', 'profiles', 'with-new-plugin', 'package.json'),
     '{"dependencies":{"deepseek-harness-openai-oauth":"0.3.1"}}')
   await writeFile(join(root, 'dsh', 'profiles', 'without-plugin', 'package.json'), '{"dependencies":{}}')
-  const npx = join(bin, 'npx')
-  await writeFile(npx, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\n')
-  await chmod(npx, 0o755)
+  await fakeNpx(bin, log)
 
   const result = spawnSync(process.execPath, ['lib/global.js', 'uninstall'], {
     cwd: process.cwd(),
-    env: { ...process.env, DSH_HOME: join(root, 'dsh'), FAKE_NPX_LOG: log, PATH: `${bin}:${process.env.PATH}` },
+    env: env(root, bin, log),
     encoding: 'utf8',
+    timeout: 30_000,
   })
   assert.equal(result.status, 0, result.stderr)
-  const calls = (await readFile(log, 'utf8')).trim().split('\n')
+  const calls = (await readFile(log, 'utf8')).trim().split(/\r?\n/)
   assert.equal(calls.length, 2)
   assert(calls.some(line => line.includes(' --profile with-plugin remove dsh-llm-codex-app-server')))
   assert(calls.some(line => line.includes(' --profile with-new-plugin remove deepseek-harness-openai-oauth')))

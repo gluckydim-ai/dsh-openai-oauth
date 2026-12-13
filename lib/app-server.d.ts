@@ -79,5 +79,11 @@ export declare class AppServer {
     interrupt(threadId: string, turnId: string): Promise<void>;
     /** Stop the process and reject everything still waiting. Idempotent. */
     close(): void;
+    /**
+     * Stop the process and wait for it to exit, so a caller may remove the home
+     * directory on Windows without racing the child's working directory lock.
+     * @param timeoutMs - maximum wait before giving up. @default 2000
+     */
+    stop(timeoutMs?: number): Promise<void>;
 }
 export {};

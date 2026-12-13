@@ -79,3 +79,23 @@ test('starts browser login and signs out through same-origin POST requests', asy
   assert.equal(logout.status, 200)
   assert.equal(loggedOut, true)
 })
+
+test('reports status without limits when quota data is unavailable', async () => {
+  const server = {
+    running: true,
+    sharedHome: false,
+    version: '0.177.4',
+    homeDir: '',
+    async account() { return { type: 'chatgpt', email: 'user@example.com', planType: 'plus' } },
+    async models() { return [{ model: 'gpt-6.3-astra', displayName: 'GPT' }] },
+    async rateLimits() { throw new Error('limits unavailable') },
+    async startChatGptLogin() { return {} },
+    async logout() {},
+  }
+  const res = response()
+  await handleOAuthRequest(server, { method: 'GET', url: '/api/codex-oauth', headers: localHeaders, socket: localSocket }, res)
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.authenticated, true)
+  assert.equal('limits' in body, false)
+})

@@ -14,7 +14,7 @@ async function withAdapter(run) {
   try {
     return await run(new CodexAppServerAdapter(server), server)
   } finally {
-    server.close()
+    await server.stop()
     await rm(home, { recursive: true, force: true })
   }
 }
@@ -92,5 +92,20 @@ test('simulator: cancellation interrupts the running turn', async () => {
     }))
     setTimeout(() => controller.abort(), 300)
     await assert.rejects(pending)
+  })
+})
+
+test('simulator: two parallel sessions keep their streams separate', async () => {
+  await withAdapter(async (adapter) => {
+    const run = sessionId => Array.fromAsync(adapter.stream({
+      ...base, sessionId, messages: [user(`u-${sessionId}`, '/slow')],
+    }))
+    const [first, second] = await Promise.all([run('session-a'), run('session-b')])
+    for (const chunks of [first, second]) {
+      const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+      assert.equal(text, 'part0 part1 part2 part3 part4 part5 part6 part7 part8 part9 ')
+      assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' })
+      assert.equal(chunks.filter(chunk => chunk.type === 'usage').length, 1)
+    }
   })
 })

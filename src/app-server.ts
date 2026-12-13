@@ -43,7 +43,6 @@ const CODEX_ARGS = [
   '-c', 'features.workspace_dependencies=false',
   '-c', 'web_search="disabled"',
   '-c', 'agents.enabled=false',
-  '-c', 'tools.view_image=false',
   '-c', 'project_doc_max_bytes=0',
 ]
 
@@ -113,9 +112,9 @@ export class AppServer {
       ? resolve(options.home)
       : settings.codexHome === undefined ? codexHome() : resolve(settings.codexHome)
     this.executable = options.executable ?? settings.codexExecutable
-    // Keep the process out of the Codex home: Codex treats a project directory
-    // as user content, and a harness child inherits the harness working folder.
-    this.cwd = options.cwd?.trim() ? resolve(options.cwd) : process.cwd()
+    // Run from the Codex home so Codex never treats the harness project as a
+    // project-local configuration source.
+    this.cwd = options.cwd?.trim() ? resolve(options.cwd) : this.home
     this.requestTimeoutMs = options.requestTimeoutMs ?? 60_000
   }
 
@@ -354,5 +353,20 @@ export class AppServer {
     const child = this.child
     this.reset(new Error('Codex app-server closed'))
     child?.kill()
+  }
+
+  /**
+   * Stop the process and wait for it to exit, so a caller may remove the home
+   * directory on Windows without racing the child's working directory lock.
+   * @param timeoutMs - maximum wait before giving up. @default 2000
+   */
+  async stop(timeoutMs = 2000): Promise<void> {
+    const child = this.child
+    this.close()
+    if (child === undefined || child.exitCode !== null) return
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs)
+      child.once('exit', () => { clearTimeout(timer); resolve() })
+    })
   }
 }
