@@ -67,9 +67,10 @@ export class AppServer {
     const home = codexHome()
     await mkdir(home, { recursive: true, mode: 0o700 })
     const require = createRequire(import.meta.url)
-    const codex = require.resolve('@openai/codex/bin/codex.js')
-    this.child = spawn(process.execPath, [
-      codex,
+    const external = process.env.DSH_CODEX_EXECUTABLE?.trim()
+    const codex = external || require.resolve('@openai/codex/bin/codex.js')
+    this.child = spawn(external ? codex : process.execPath, [
+      ...(external ? [] : [codex]),
       '-c', 'features.shell_tool=false',
       '-c', 'features.goals=false',
       '-c', 'features.apps=false',
@@ -195,6 +196,7 @@ export class AppServer {
   }
 
   async logout(): Promise<void> {
+    if (process.env.DSH_CODEX_HOME?.trim()) throw new Error('Logout disabled for explicitly configured Codex home. Use Codex CLI to manage authorization.')
     await this.request('account/logout', {})
   }
 
