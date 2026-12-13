@@ -19,6 +19,7 @@ interface CacheModel {
  *   or malformed.
  */
 export function readContextWindows(home: string): Map<string, number> {
+  if (typeof home !== 'string' || home.length === 0) return new Map()
   const path = join(home, 'models_cache.json')
   const windows = new Map<string, number>()
   if (!existsSync(path)) return windows

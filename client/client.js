@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
       error: 'Ошибка',
       loading: 'Загрузка…',
       effort: 'усилие',
+      context: 'контекст',
       signInHint: 'Откройте страницу входа и завершите авторизацию в OpenAI. Пароль и коды вводятся только на сайте OpenAI.',
     } : {
       nav: 'OpenAI Codex',
@@ -74,6 +75,7 @@ window.__ModuleLoader__.load({
       error: 'Error',
       loading: 'Loading…',
       effort: 'effort',
+      context: 'context',
       signInHint: 'Open the sign-in page and finish authorization on the OpenAI site. Passwords and codes are entered only there.',
     }
 
@@ -234,6 +236,9 @@ window.__ModuleLoader__.load({
             ? h('ul', { style: styles.list }, models.map(model => h('li', { key: model.id },
               h('span', null, model.name || model.id),
               h('code', { style: styles.tag }, model.id),
+              typeof model.contextWindow === 'number'
+                ? h('span', { style: styles.tag }, `${copy.context}: ${Math.round(model.contextWindow / 1000)}k`)
+                : null,
               model.defaultEffort ? h('span', { style: styles.tag }, `${copy.effort}: ${model.defaultEffort}`) : null)))
             : h('p', { style: styles.meta }, copy.noModels)))
     }

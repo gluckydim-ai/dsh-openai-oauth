@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { AppServer } from './app-server.js'
+import { readContextWindows } from './models-cache.js'
 
 const PATH = '/api/codex-oauth'
 
@@ -64,7 +65,7 @@ function limitView(snapshot: Record<string, unknown> | undefined): Record<string
 }
 
 export async function handleOAuthRequest(
-  server: Pick<AppServer, 'account' | 'models' | 'rateLimits' | 'startChatGptLogin' | 'logout' | 'running' | 'version' | 'sharedHome'>,
+  server: Pick<AppServer, 'account' | 'models' | 'rateLimits' | 'startChatGptLogin' | 'logout' | 'running' | 'version' | 'sharedHome' | 'homeDir'>,
   req: IncomingMessage,
   res: ServerResponse,
   onChanged?: () => void,
@@ -80,9 +81,15 @@ export async function handleOAuthRequest(
       }
       const account = await server.account(false)
       if (account?.type !== 'chatgpt') return json(res, 200, { authenticated: false, models: [], ...status })
+      const contexts = typeof server.homeDir === 'string' && server.homeDir.length > 0
+        ? readContextWindows(server.homeDir)
+        : new Map<string, number>()
       const models = (await server.models()).filter(model => model.hidden !== true).map(model => ({
         id: String(model.model ?? model.id),
         name: String(model.displayName ?? model.model ?? model.id),
+        ...contexts.has(String(model.model ?? model.id))
+          ? { contextWindow: contexts.get(String(model.model ?? model.id)) }
+          : {},
         ...typeof model.defaultReasoningEffort === 'string' ? { defaultEffort: model.defaultReasoningEffort } : {},
         ...Array.isArray(model.supportedReasoningEfforts)
           ? { efforts: model.supportedReasoningEfforts.map(entry => String((entry as Record<string, unknown>).reasoningEffort)) }
