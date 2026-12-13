@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
@@ -73,7 +74,7 @@ function toolSpec(options: GenerateOptions): Record<string, unknown>[] {
 }
 
 function sessionKey(options: GenerateOptions): string {
-  return String(options.sessionId ?? options.messages[0]?.id ?? 'one-shot')
+  return String(options.sessionId ?? options.messages[0]?.id ?? randomUUID())
 }
 
 function eventThreadItem(event: ServerEvent): Record<string, unknown> | undefined {
@@ -148,6 +149,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
     const tools = JSON.stringify(toolSpec(options))
     const system = [
       options.system ?? '',
+      ...options.messages.filter(message => message.role === 'system').map(message => textOf(message.content)),
       'You are the model inside DeepSeek Harness. Use only the supplied dynamic tools.',
       'Never call built-in Codex tools. Call at most one dynamic tool at a time.',
     ].filter(Boolean).join('\n\n')
