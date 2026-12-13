@@ -55,7 +55,11 @@ export class AppServer {
 
   async start(): Promise<void> {
     if (this.starting !== undefined) return this.starting
-    this.starting = this.startInner()
+    this.starting = this.startInner().catch(error => {
+      this.child?.kill()
+      this.starting = undefined
+      throw error
+    })
     return this.starting
   }
 
@@ -92,14 +96,18 @@ export class AppServer {
     })
     createInterface({ input: this.child.stdout }).on('line', line => this.receive(JSON.parse(line) as JsonObject))
     this.child.stderr.on('data', chunk => process.stderr.write(chunk))
-    this.child.on('exit', (code) => {
-      const error = new Error(`Codex app-server exited with code ${String(code)}`)
+    const child = this.child
+    const failed = (error: Error): void => {
+      if (this.child !== child) return
       for (const request of this.pending.values()) request.reject(error)
       for (const queue of this.queues.values()) queue.fail(error)
       this.pending.clear()
       this.child = undefined
       this.starting = undefined
-    })
+    }
+    child.on('error', failed)
+    child.stdin.on('error', failed)
+    child.on('exit', code => failed(new Error(`Codex app-server exited with code ${String(code)}`)))
     await this.request('initialize', {
       clientInfo: { name: 'deepseek_harness', title: 'DeepSeek Harness', version: '0.1.0' },
       capabilities: { experimentalApi: true },
@@ -159,8 +167,18 @@ export class AppServer {
   async request(method: string, params: JsonObject): Promise<JsonObject> {
     if (method !== 'initialize') await this.start()
     const id = this.nextId++
-    this.send({ id, method, params })
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`Codex RPC timed out: ${method}`))
+      }, 60000)
+      this.pending.set(id, {
+        resolve: value => { clearTimeout(timer); resolve(value) },
+        reject: error => { clearTimeout(timer); reject(error) },
+      })
+      try { this.send({ id, method, params }) }
+      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error) }
+    })
   }
 
   async account(refreshToken = true): Promise<JsonObject | null> {
