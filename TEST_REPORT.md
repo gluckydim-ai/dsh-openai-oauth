@@ -180,7 +180,7 @@ T04/T05/T07/T08/T12 в живом Desktop пока не подтверждены
 
 ```
 node --test --test-isolation=none --test-timeout=60000 tests/*.test.mjs
-tests 24, pass 24, fail 0, duration 3939 ms
+tests 25, pass 25, fail 0, duration 3653 ms
 ```
 
 В прогон входят: адаптер, OAuth-маршруты, пути/общий вход, восстановление, имитатор app-server,
