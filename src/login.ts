@@ -3,8 +3,9 @@ import { mkdir } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { resolveCodexLaunch } from './codex-launch.js'
 import { codexHome } from './paths.js'
+import { integrationSettings } from './settings.js'
 
-const home = codexHome()
+const home = integrationSettings().codexHome ?? codexHome()
 await mkdir(home, { recursive: true, mode: 0o700 })
 
 const launch = resolveCodexLaunch()

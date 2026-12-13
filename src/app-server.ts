@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { resolveCodexLaunch } from './codex-launch.js'
 import { codexHome, isSharedCodexHome } from './paths.js'
+import { integrationSettings } from './settings.js'
 
 type JsonObject = Record<string, unknown>
 export type ServerEvent = { method: string; params: JsonObject; requestId?: string | number }
@@ -107,9 +108,14 @@ export class AppServer {
   private reportedVersion?: string
 
   constructor(options: AppServerOptions = {}) {
-    this.home = options.home?.trim() ? resolve(options.home) : codexHome()
-    this.executable = options.executable
-    this.cwd = options.cwd?.trim() ? resolve(options.cwd) : this.home
+    const settings = integrationSettings()
+    this.home = options.home?.trim()
+      ? resolve(options.home)
+      : settings.codexHome === undefined ? codexHome() : resolve(settings.codexHome)
+    this.executable = options.executable ?? settings.codexExecutable
+    // Keep the process out of the Codex home: Codex treats a project directory
+    // as user content, and a harness child inherits the harness working folder.
+    this.cwd = options.cwd?.trim() ? resolve(options.cwd) : process.cwd()
     this.requestTimeoutMs = options.requestTimeoutMs ?? 60_000
   }
 
@@ -154,6 +160,7 @@ export class AppServer {
       windowsHide: true,
     })
     this.child = child
+    let stderrTail = ''
     createInterface({ input: child.stdout }).on('line', (line) => {
       try {
         this.receive(JSON.parse(line) as JsonObject)
@@ -161,14 +168,19 @@ export class AppServer {
         // A non-JSON line is diagnostic noise on stdout, never a protocol message.
       }
     })
-    child.stderr.on('data', chunk => process.stderr.write(chunk))
+    child.stderr.on('data', (chunk) => {
+      process.stderr.write(chunk)
+      stderrTail = `${stderrTail}${String(chunk)}`.slice(-4000)
+    })
     const failed = (error: Error): void => {
       if (this.child !== child) return
       this.reset(error)
     }
     child.on('error', failed)
     child.stdin.on('error', failed)
-    child.on('exit', code => failed(new Error(`Codex app-server exited with code ${String(code)}`)))
+    child.on('exit', code => failed(new Error(
+      `Codex app-server exited with code ${String(code)}${stderrTail.trim().length > 0 ? `: ${stderrTail.trim()}` : ''}`,
+    )))
     const initialized = await this.request('initialize', {
       clientInfo: { name: 'deepseek_harness', title: 'DeepSeek Harness', version: '0.4.1' },
       capabilities: { experimentalApi: true },

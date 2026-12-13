@@ -8,6 +8,8 @@
 window.__ModuleLoader__.load({
   id: 'dsh-openai-oauth',
   factory: (require) => {
+    const module = { exports: {} }
+    const exports = module.exports
     const React = require('react')
     const h = React.createElement
 
