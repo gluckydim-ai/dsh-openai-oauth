@@ -9,20 +9,22 @@ You do not need an OpenAI API key. The package does not copy another Codex insta
 ## Requirements
 
 - Node.js 22.19 or newer
-- DeepSeek Harness developer preview `0.1.0-rc.6`
+- DeepSeek Harness `0.3.0-rc.1`
 - A ChatGPT account with Codex access
 
 ## Install
 
-Run one command:
+Build the package and install it through the Harness plugin manager:
 
 ```sh
-npx -y dsh-openai-oauth install
+npm ci --ignore-scripts
+npm run build
+npm pack
 ```
 
-The installer registers the package with the `web` and `headless` profiles, plus any custom profiles that already exist. It also replaces the old `deepseek-harness-openai-oauth` and `dsh-llm-codex-app-server` packages if found.
-
-Run the same command to update the package later. If you create a custom profile after installation, run it once more to register that profile.
+Then open **Plugins → Add plugin** and choose this directory or the produced `.tgz`.
+The installer commands (`install` / `uninstall`) still register the package with the `web`,
+`headless`, and any existing custom profiles.
 
 ## Sign in with ChatGPT
 
@@ -40,7 +42,9 @@ For a headless profile, sign in from the terminal:
 npx @deepseek-ai/dsh plugin --profile headless exec dsh-codex-login
 ```
 
-The login is stored separately under `~/.deepseek-harness/codex`. Codex owns the credentials and refreshes them when needed.
+When the Codex CLI is already signed in, the plugin reuses the shared `~/.codex` home instead of
+copying credentials; set `DSH_CODEX_HOME` to force another home. Codex owns the credentials and
+refreshes them when needed.
 
 ## Select a model
 

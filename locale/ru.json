@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OpenAI Codex",
+    "description": "Добавляет модели GPT вашего аккаунта ChatGPT в Harness через официальный Codex app-server. Вход и обновление токенов выполняет Codex; ключ OpenAI API и платный API не используются.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
@@ -13,15 +13,19 @@ import type {
   LlmModelInfo,
   LlmResolvedModelInfo,
   StreamChunk,
-  ToolResultBlock,
+  TokenUsage,
+  ToolResultMessage,
 } from '@deepseek-ai/dsh-llm'
 import { AppServer, type ServerEvent } from './app-server.js'
+import { readContextWindows } from './models-cache.js'
 import { oauthRoute } from './oauth-http.js'
 
 export const name = 'llm-codex-app-server'
 export const inject = ['llm']
 const PROVIDER = 'openai-codex'
 const REPLAY_KIND = 'codex-app-server'
+/** Prompt used when a rebuilt Codex thread already carries the pending tool output. */
+const CONTINUATION = 'Continue based on the tool results above.'
 
 interface PendingToolCall {
   requestId: string | number
@@ -32,33 +36,48 @@ interface PendingToolCall {
 
 interface Session {
   threadId: string
+  /** Hash of the dynamic-tool declarations the thread was created with. */
   tools: string
   pending: PendingToolCall[]
   backlog: ServerEvent[]
   turnId?: string
 }
 
+/** A message-shaped value accepted from either durable history or a one-shot input. */
+interface MessageLike {
+  role: string
+  content: readonly ContentBlock[]
+  toolCallId?: string
+  isError?: boolean
+}
+
 function textOf(blocks: readonly ContentBlock[]): string {
-  return blocks.map(block => block.type === 'text'
-    ? block.text
-    : block.type === 'tool-result' ? textOf(block.content) : '').join('')
+  return blocks.filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
-function newUserText(options: GenerateOptions): string {
-  const lastAssistant = options.messages.findLastIndex(message => message.role === 'assistant')
-  return options.messages.slice(lastAssistant + 1)
+/**
+ * Split a request into the prompt for a new Codex turn and the history that a
+ * freshly created or rebuilt thread must receive.
+ * @param options - the assembled Harness request.
+ * @returns the trailing user text and every earlier message.
+ */
+function splitTurn(options: GenerateOptions): { prompt: string, history: readonly MessageLike[] } {
+  const messages = options.messages as readonly MessageLike[]
+  const lastAssistant = messages.findLastIndex(message => message.role === 'assistant')
+  const prompt = messages.slice(lastAssistant + 1)
     .filter(message => message.role === 'user')
-    .flatMap(message => message.content)
-    .filter(block => block.type === 'text')
-    .map(block => block.text)
+    .map(message => textOf(message.content))
+    .filter(text => text.length > 0)
     .join('\n\n')
+  const history = messages.filter((message, index) => !(index > lastAssistant && message.role === 'user'))
+  return { prompt, history }
 }
 
-function toolResults(options: GenerateOptions): Map<string, ToolResultBlock> {
-  const results = new Map<string, ToolResultBlock>()
-  for (const message of options.messages) {
-    for (const block of message.content) {
-      if (block.type === 'tool-result') results.set(block.toolCallId, block)
+function toolResults(options: GenerateOptions): Map<string, ToolResultMessage> {
+  const results = new Map<string, ToolResultMessage>()
+  for (const message of options.messages as readonly MessageLike[]) {
+    if (message.role === 'tool' && typeof message.toolCallId === 'string') {
+      results.set(message.toolCallId, message as unknown as ToolResultMessage)
     }
   }
   return results
@@ -73,8 +92,71 @@ function toolSpec(options: GenerateOptions): Record<string, unknown>[] {
   }))
 }
 
+function toolFingerprint(options: GenerateOptions): string {
+  return createHash('sha256').update(JSON.stringify(toolSpec(options))).digest('hex')
+}
+
 function sessionKey(options: GenerateOptions): string {
   return String(options.sessionId ?? options.messages[0]?.id ?? randomUUID())
+}
+
+/** Render the harness system prompt for `thread/start`'s base instructions. */
+function systemText(options: GenerateOptions): string {
+  return [
+    options.system ?? '',
+    ...options.messages.filter(message => message.role === 'system').map(message => textOf(message.content)),
+    'You are the model inside DeepSeek Harness. The harness owns the agent loop and executes every tool.',
+    'Use only the supplied dynamic tools. Never call built-in Codex tools.',
+    'Call at most one dynamic tool at a time and wait for its result.',
+  ].filter(text => text.length > 0).join('\n\n')
+}
+
+/**
+ * Convert durable Harness history into Codex Responses items for
+ * `thread/inject_items`. Reasoning, images and system messages are omitted:
+ * they are not replayable model-visible items for this bridge.
+ */
+function historyItems(history: readonly MessageLike[]): Record<string, unknown>[] {
+  const items: Record<string, unknown>[] = []
+  for (const message of history) {
+    if (message.role === 'user') {
+      const text = textOf(message.content)
+      if (text.length > 0) items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] })
+      continue
+    }
+    if (message.role === 'assistant') {
+      const text = textOf(message.content)
+      if (text.length > 0) items.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+      for (const block of message.content) {
+        if (block.type !== 'tool-call') continue
+        items.push({ type: 'function_call', name: block.name, arguments: block.arguments, call_id: block.id })
+      }
+      continue
+    }
+    if (message.role === 'tool' && typeof message.toolCallId === 'string') {
+      items.push({
+        type: 'function_call_output',
+        call_id: message.toolCallId,
+        output: textOf(message.content) || '(no output)',
+      })
+    }
+  }
+  return items
+}
+
+/** Read the replay thread state carried by the last assistant message from this adapter. */
+function replayOf(options: GenerateOptions): { threadId: string, tools: string } | undefined {
+  for (let index = options.messages.length - 1; index >= 0; index -= 1) {
+    const message = options.messages[index] as MessageLike & { source?: Record<string, unknown> }
+    if (message.role !== 'assistant' || message.source?.kind !== 'model') continue
+    if (message.source.provider !== PROVIDER) continue
+    const replay = message.source.replayState as { response?: Record<string, unknown> } | undefined
+    const response = replay?.response
+    if (response?.kind !== REPLAY_KIND || typeof response.threadId !== 'string') return undefined
+    const tools = typeof response.tools === 'string' ? response.tools : ''
+    return { threadId: response.threadId, tools }
+  }
+  return undefined
 }
 
 function eventThreadItem(event: ServerEvent): Record<string, unknown> | undefined {
@@ -82,9 +164,44 @@ function eventThreadItem(event: ServerEvent): Record<string, unknown> | undefine
   return item !== null && typeof item === 'object' ? item as Record<string, unknown> : undefined
 }
 
+/** Map a Codex token breakdown into the harness's disjoint usage counters. */
+function usageOf(breakdown: Record<string, unknown>): TokenUsage {
+  const number = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) ? value : 0
+  const cached = number(breakdown.cachedInputTokens)
+  const cacheWrite = number(breakdown.cacheWriteInputTokens)
+  const input = Math.max(0, number(breakdown.inputTokens) - cached - cacheWrite)
+  const output = number(breakdown.outputTokens)
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    ...number(breakdown.totalTokens) === 0 ? {} : { totalTokens: number(breakdown.totalTokens) },
+    ...cached === 0 ? {} : { cacheReadTokens: cached },
+    ...cacheWrite === 0 ? {} : { cacheWriteTokens: cacheWrite },
+    ...number(breakdown.reasoningOutputTokens) === 0 ? {} : { reasoningTokens: number(breakdown.reasoningOutputTokens) },
+  }
+}
+
+/** Classify a Codex failure message into a provider-neutral harness code. */
+function failureCode(message: string): 'QUOTA' | 'CONTEXT_WINDOW_EXCEEDED' | 'AUTH' | 'RATE_LIMIT' | 'UNKNOWN' {
+  if (/usage limit|quota|insufficient|credits|plan limit/i.test(message)) return 'QUOTA'
+  if (/context (?:window|length)|too (?:long|large) for (?:this )?model|maximum context/i.test(message)) return 'CONTEXT_WINDOW_EXCEEDED'
+  if (/unauthori[sz]ed|not (?:logged|signed) in|token (?:expired|invalid)|authentication/i.test(message)) return 'AUTH'
+  if (/rate limit|too many requests|429/i.test(message)) return 'RATE_LIMIT'
+  return 'UNKNOWN'
+}
+
+/**
+ * Harness LLM adapter backed by the official Codex app-server.
+ *
+ * One Harness session owns one Codex thread, so the model keeps native context
+ * and prompt caching across turns. Tool execution stays in Harness: every Codex
+ * dynamic-tool request is answered through the following Harness model step.
+ */
 export class CodexAppServerAdapter extends LlmAdapter {
   private readonly server: AppServer
   private readonly sessions = new Map<string, Session>()
+  private readonly contextWindows = new Map<string, number>()
+  private cacheContexts?: Map<string, number>
   private modelsCache?: Record<string, unknown>[]
 
   constructor(server = new AppServer()) {
@@ -93,28 +210,48 @@ export class CodexAppServerAdapter extends LlmAdapter {
   }
 
   override providerInfo(): { id: string; name: string } {
-    return { id: PROVIDER, name: 'OpenAI Codex (ChatGPT OAuth)' }
+    return { id: PROVIDER, name: 'OpenAI Codex (ChatGPT)' }
+  }
+
+  /** Whether the app-server process of the last request is still alive. */
+  private alive(): boolean {
+    return this.server.running !== false
   }
 
   private async models(): Promise<Record<string, unknown>[]> {
     if (this.modelsCache !== undefined) return this.modelsCache
     const account = await this.server.account()
     if (account === null || account.type !== 'chatgpt') {
-      throw new LlmError('Codex is not signed in. Run dsh-codex-login first.', 'MISSING_CREDENTIAL')
+      throw new LlmError('Codex is not signed in. Sign in with ChatGPT first.', 'MISSING_CREDENTIAL')
     }
     this.modelsCache = (await this.server.models()).filter(model => model.hidden !== true)
     return this.modelsCache
   }
 
+  /** Discard cached account data, for example after a sign-in or sign-out. */
+  refresh(): void {
+    this.modelsCache = undefined
+  }
+
   override async listModels(): Promise<readonly LlmModelInfo[]> {
-    return (await this.models()).map(model => ({
+    let models: Record<string, unknown>[]
+    try {
+      models = await this.models()
+    } catch (error) {
+      // A catalog query must not fail the whole model picker when Codex is not
+      // signed in yet; the provider simply advertises no models.
+      if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
+      throw error
+    }
+    return models.map(model => ({
       provider: PROVIDER,
       id: String(model.model ?? model.id),
       name: String(model.displayName ?? model.model ?? model.id),
       description: typeof model.description === 'string' ? model.description : undefined,
-      inputModalities: Array.isArray(model.inputModalities)
-        ? model.inputModalities.filter(value => value === 'text' || value === 'image')
-        : ['text'],
+      // Codex accepts images, but this adapter does not bridge Harness image
+      // attachments yet; text-only makes Harness project an image to its text
+      // placeholder instead of failing the request at dispatch.
+      inputModalities: ['text'],
     }))
   }
 
@@ -128,14 +265,21 @@ export class CodexAppServerAdapter extends LlmAdapter {
         return { id: ReasoningEffortId(id), name: id, description: String(value.description ?? '') }
       })
       : []
+    if (this.cacheContexts === undefined) {
+      try {
+        this.cacheContexts = readContextWindows(this.server.homeDir)
+      } catch {
+        this.cacheContexts = new Map()
+      }
+    }
+    const contextWindow = this.contextWindows.get(modelId) ?? this.cacheContexts.get(modelId)
     return {
       provider,
       id: modelId,
       name: String(model.displayName ?? modelId),
       description: typeof model.description === 'string' ? model.description : undefined,
-      inputModalities: Array.isArray(model.inputModalities)
-        ? model.inputModalities.filter(value => value === 'text' || value === 'image')
-        : ['text'],
+      inputModalities: ['text'],
+      ...contextWindow === undefined ? {} : { context: { contextWindow } },
       ...efforts.length === 0 ? {} : {
         reasoning: {
           efforts,
@@ -145,36 +289,68 @@ export class CodexAppServerAdapter extends LlmAdapter {
     }
   }
 
-  private async createSession(options: GenerateOptions): Promise<Session> {
-    const tools = JSON.stringify(toolSpec(options))
-    const system = [
-      options.system ?? '',
-      ...options.messages.filter(message => message.role === 'system').map(message => textOf(message.content)),
-      'You are the model inside DeepSeek Harness. Use only the supplied dynamic tools.',
-      'Never call built-in Codex tools. Call at most one dynamic tool at a time.',
-    ].filter(Boolean).join('\n\n')
+  private async createSession(
+    options: GenerateOptions,
+    tools: string,
+    history: readonly MessageLike[],
+  ): Promise<Session> {
     const threadId = await this.server.startThread({
       model: options.model,
       cwd: process.cwd(),
       approvalPolicy: 'never',
       sandbox: 'read-only',
+      // A persisted thread can be resumed after a Harness or app-server restart,
+      // keeping its native context and its dynamic-tool declarations.
       ephemeral: false,
-      baseInstructions: system,
+      baseInstructions: systemText(options),
       dynamicTools: toolSpec(options),
     })
+    const items = historyItems(history)
+    if (items.length > 0) await this.server.request('thread/inject_items', { threadId, items })
     return { threadId, tools, pending: [], backlog: [] }
+  }
+
+  private async recover(
+    options: GenerateOptions,
+    tools: string,
+    history: readonly MessageLike[],
+  ): Promise<Session | undefined> {
+    const replay = replayOf(options)
+    if (replay === undefined || replay.tools !== tools) return undefined
+    try {
+      const threadId = await this.server.resumeThread(replay.threadId, { model: options.model })
+      return { threadId, tools, pending: [], backlog: [] }
+    } catch {
+      // The persisted thread is gone or incompatible; a fresh thread with the
+      // recorded history preserves the conversation.
+      void history
+      return undefined
+    }
   }
 
   private async session(options: GenerateOptions): Promise<Session> {
     const key = sessionKey(options)
-    let session = this.sessions.get(key)
-    if (session === undefined) {
-      session = await this.createSession(options)
-      this.sessions.set(key, session)
+    const tools = toolFingerprint(options)
+    const { history } = splitTurn(options)
+    const existing = this.sessions.get(key)
+
+    if (existing !== undefined) {
+      if (existing.tools === tools && this.alive()) return existing
+      if (existing.tools === tools && existing.pending.length === 0) {
+        try {
+          existing.threadId = await this.server.resumeThread(existing.threadId, { model: options.model })
+          existing.backlog = []
+          return existing
+        } catch {
+          // Fall through to a rebuilt thread carrying the recorded history.
+        }
+      }
+      this.sessions.delete(key)
     }
-    if (session.tools !== JSON.stringify(toolSpec(options))) {
-      throw new LlmError('Codex tool schemas changed during an active Harness session', 'UNSUPPORTED_OPTION')
-    }
+
+    const recovered = await this.recover(options, tools, history)
+    const session = recovered ?? await this.createSession(options, tools, history)
+    this.sessions.set(key, session)
     return session
   }
 
@@ -182,7 +358,9 @@ export class CodexAppServerAdapter extends LlmAdapter {
     const results = toolResults(options)
     for (const call of session.pending) {
       const result = results.get(call.callId)
-      if (result === undefined) throw new LlmError(`Missing Harness result for Codex tool call "${call.callId}"`, 'INVALID_REQUEST')
+      if (result === undefined) {
+        throw new LlmError(`Missing Harness result for Codex tool call "${call.callId}"`, 'INVALID_REQUEST')
+      }
       this.server.respond(call.requestId, {
         contentItems: [{ type: 'inputText', text: textOf(result.content) || '(no output)' }],
         success: result.isError !== true,
@@ -204,14 +382,14 @@ export class CodexAppServerAdapter extends LlmAdapter {
     const add = (event: ServerEvent): void => {
       const { callId, tool, arguments: args } = event.params
       if (event.requestId === undefined || typeof callId !== 'string' || typeof tool !== 'string') {
-        throw new LlmError('Malformed Codex dynamic tool request', 'PROTOCOL_ERROR')
+        throw new LlmError('Malformed Codex dynamic tool request', 'MALFORMED_RESPONSE')
       }
       calls.push({ requestId: event.requestId, callId, name: tool, arguments: args })
     }
     add(first)
 
-    // ponytail: app-server has no batch-end event for parallel dynamic calls;
-    // collect the synchronously emitted JSON-RPC burst, then fail closed if a
+    // The app-server has no batch-end event for parallel dynamic calls: it emits
+    // a synchronous JSON-RPC burst. Collect that burst, then fail closed if a
     // later call appears after Harness has started executing this batch.
     while (true) {
       const settle = AbortSignal.timeout(25)
@@ -228,6 +406,10 @@ export class CodexAppServerAdapter extends LlmAdapter {
     return calls
   }
 
+  private replayState(session: Session): { response: Record<string, unknown> } {
+    return { response: { kind: REPLAY_KIND, version: 1, threadId: session.threadId, tools: session.tools } }
+  }
+
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined || options.temperature !== undefined || options.maxTokens !== undefined) {
       throw new LlmError('Codex app-server does not expose stop, temperature, or maxTokens per turn', 'UNSUPPORTED_OPTION')
@@ -240,10 +422,11 @@ export class CodexAppServerAdapter extends LlmAdapter {
     if (session.pending.length > 0) {
       await this.resumeTools(session, options)
     } else {
+      const { prompt } = splitTurn(options)
       session.turnId = await this.server.startTurn(session.threadId, {
         model: options.model,
         ...options.reasoningEffort === undefined ? {} : { effort: String(options.reasoningEffort) },
-        input: [{ type: 'text', text: newUserText(options) }],
+        input: [{ type: 'text', text: prompt.length > 0 ? prompt : CONTINUATION }],
       })
     }
 
@@ -273,6 +456,15 @@ export class CodexAppServerAdapter extends LlmAdapter {
             : { type: 'reasoning-delta', index: block.index, text: delta }
           continue
         }
+        if (event.method === 'thread/tokenUsage/updated') {
+          const tokenUsage = event.params.tokenUsage as Record<string, unknown> | undefined
+          const last = tokenUsage?.last as Record<string, unknown> | undefined
+          if (last !== undefined) yield { type: 'usage', usage: usageOf(last) }
+          if (typeof tokenUsage?.modelContextWindow === 'number' && tokenUsage.modelContextWindow > 0) {
+            this.contextWindows.set(options.model, tokenUsage.modelContextWindow)
+          }
+          continue
+        }
         if (event.method === 'item/completed') {
           const item = eventThreadItem(event)
           const id = typeof item?.id === 'string' ? item.id : ''
@@ -294,38 +486,35 @@ export class CodexAppServerAdapter extends LlmAdapter {
           session.pending = calls
           for (const call of calls) {
             const index = nextIndex++
-            const args = JSON.stringify(call.arguments ?? {})
             const id = ToolCallId(call.callId)
             yield { type: 'block-start', index, blockType: 'tool-call' }
-            yield { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: args }
+            yield { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: JSON.stringify(call.arguments ?? {}) }
             yield {
               type: 'block-end', index,
-              block: { type: 'tool-call', id, name: call.name, arguments: args },
+              block: { type: 'tool-call', id, name: call.name, arguments: JSON.stringify(call.arguments ?? {}) },
             }
           }
-          yield {
-            type: 'finish',
-            reason: { kind: 'tool-calls' },
-            replayState: { kind: REPLAY_KIND, version: 1, threadId: session.threadId },
-          }
+          yield { type: 'finish', reason: { kind: 'tool-calls' }, replayState: this.replayState(session) }
           return
         }
         if (event.method === 'error') {
           const detail = event.params.error as Record<string, unknown> | undefined
-          throw new LlmError(String(detail?.message ?? 'Codex turn failed'), 'CODEX_ERROR')
+          const message = String(detail?.message ?? 'Codex turn failed')
+          throw new LlmError(message, failureCode(message))
         }
         if (event.method === 'turn/completed') {
           const turn = event.params.turn as Record<string, unknown>
           if (turn.status === 'failed') {
             const error = turn.error as Record<string, unknown> | undefined
-            throw new LlmError(String(error?.message ?? 'Codex turn failed'), 'CODEX_ERROR')
+            const message = String(error?.message ?? 'Codex turn failed')
+            throw new LlmError(message, failureCode(message))
           }
           yield {
             type: 'finish',
             reason: turn.status === 'interrupted'
               ? { kind: 'aborted', failure: { message: 'Codex turn interrupted', code: 'ABORTED' } }
               : { kind: 'stop' },
-            replayState: { kind: REPLAY_KIND, version: 1, threadId: session.threadId },
+            replayState: this.replayState(session),
           }
           return
         }
@@ -341,10 +530,14 @@ export class CodexAppServerAdapter extends LlmAdapter {
 
 export function apply(ctx: Context): void {
   const server = new AppServer()
-  ctx.llm.registerAdapter([PROVIDER], new CodexAppServerAdapter(server))
+  const adapter = new CodexAppServerAdapter(server)
+  ctx.llm.registerAdapter([PROVIDER], adapter)
   ctx.effect(() => () => server.close(), 'llm-codex-app-server.close')
   ctx.inject(['webServer'], (webCtx) => {
-    webCtx.effect(() => webCtx.webServer.register(oauthRoute(server)), 'llm-codex-app-server.oauth-route')
+    webCtx.effect(
+      () => webCtx.webServer.register(oauthRoute(server, () => adapter.refresh())),
+      'llm-codex-app-server.oauth-route',
+    )
   })
 }
 

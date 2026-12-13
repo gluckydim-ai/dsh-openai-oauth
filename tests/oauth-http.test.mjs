@@ -22,8 +22,12 @@ const localSocket = { remoteAddress: '127.0.0.1' }
 test('serves local OAuth status and rejects cross-site control', async () => {
   let reads = 0
   const server = {
+    running: false,
+    sharedHome: false,
+    version: '0.177.4',
     async account() { reads++; return { type: 'chatgpt', email: 'user@example.com', planType: 'pro' } },
     async models() { return [{ model: 'gpt-5.6-sol', displayName: 'GPT-5.6 Sol' }] },
+    async rateLimits() { return { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1800000000 }, planType: 'pro' } } },
     async startChatGptLogin() { return { authUrl: 'https://chatgpt.com/login', loginId: 'login-1' } },
     async logout() {},
   }
@@ -35,6 +39,10 @@ test('serves local OAuth status and rejects cross-site control', async () => {
     email: 'user@example.com',
     planType: 'pro',
     models: [{ id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' }],
+    limits: { primary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1800000000 }, planType: 'pro' },
+    running: false,
+    version: '0.177.4',
+    sharedHome: false,
   })
 
   const blocked = response()

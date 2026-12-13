@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OpenAI Codex",
+    "description": "Adds the GPT models of your ChatGPT account to Harness through the official Codex app-server. Codex owns the sign-in and token refresh; no OpenAI API key and no paid API are used.",
+    "detail": "docs/DETAIL.md"
+  }
+}

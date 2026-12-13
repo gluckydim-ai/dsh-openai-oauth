@@ -40,7 +40,12 @@ function runDsh(profile: string, command: 'add' | 'remove', target: string): boo
   const executable = process.platform === 'win32' ? 'npx.cmd' : 'npx'
   const result = spawnSync(executable, [
     '--yes', '@deepseek-ai/dsh', 'plugin', '--profile', profile, command, target,
-  ], { stdio: 'inherit' })
+  ], {
+    stdio: 'inherit',
+    // Windows resolves `npx.cmd` only through the command interpreter.
+    shell: process.platform === 'win32',
+    windowsHide: true,
+  })
   if (result.error !== undefined) {
     console.error(result.error.message)
     return false

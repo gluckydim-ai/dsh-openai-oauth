@@ -1,21 +1,20 @@
 #!/usr/bin/env node
 import { mkdir } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
-import { dirname } from 'node:path'
+import { resolveCodexLaunch } from './codex-launch.js'
 import { codexHome } from './paths.js'
 
-const require = createRequire(import.meta.url)
-const codex = require.resolve('@openai/codex/bin/codex.js')
 const home = codexHome()
 await mkdir(home, { recursive: true, mode: 0o700 })
 
-const child = spawn(process.execPath, [codex, 'login', ...process.argv.slice(2)], {
-  env: { ...process.env, CODEX_HOME: home },
+const launch = resolveCodexLaunch()
+const child = spawn(launch.command, [...launch.prefix, 'login', ...process.argv.slice(2)], {
+  env: { ...launch.env, CODEX_HOME: home },
   stdio: 'inherit',
+  windowsHide: false,
 })
 child.on('exit', code => process.exitCode = code ?? 1)
 child.on('error', (error) => {
-  console.error(`Failed to start Codex from ${dirname(codex)}:`, error.message)
+  console.error(`Failed to start Codex (${launch.command}):`, error.message)
   process.exitCode = 1
 })

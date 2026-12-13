@@ -44,34 +44,75 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
+/** A compact rate-limit view for the settings page; no account identifiers leave it. */
+function limitView(snapshot: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (snapshot === undefined) return undefined
+  const window = (value: unknown): Record<string, unknown> | undefined => {
+    if (value === null || typeof value !== 'object') return undefined
+    const entry = value as Record<string, unknown>
+    return {
+      ...typeof entry.usedPercent === 'number' ? { usedPercent: entry.usedPercent } : {},
+      ...typeof entry.windowDurationMins === 'number' ? { windowDurationMins: entry.windowDurationMins } : {},
+      ...typeof entry.resetsAt === 'number' ? { resetsAt: entry.resetsAt } : {},
+    }
+  }
+  return {
+    ...window(snapshot.primary) === undefined ? {} : { primary: window(snapshot.primary) },
+    ...window(snapshot.secondary) === undefined ? {} : { secondary: window(snapshot.secondary) },
+    ...typeof snapshot.planType === 'string' ? { planType: snapshot.planType } : {},
+  }
+}
+
 export async function handleOAuthRequest(
-  server: Pick<AppServer, 'account' | 'models' | 'startChatGptLogin' | 'logout'>,
+  server: Pick<AppServer, 'account' | 'models' | 'rateLimits' | 'startChatGptLogin' | 'logout' | 'running' | 'version' | 'sharedHome'>,
   req: IncomingMessage,
   res: ServerResponse,
+  onChanged?: () => void,
 ): Promise<void> {
   if (!trusted(req)) return json(res, 403, { error: 'OAuth controls are available only from the local Harness UI.' })
   const path = new URL(req.url ?? '/', 'http://localhost').pathname
   try {
     if (req.method === 'GET' && path === PATH) {
+      const status = {
+        running: server.running === true,
+        ...server.version === undefined ? {} : { version: server.version },
+        sharedHome: server.sharedHome === true,
+      }
       const account = await server.account(false)
-      if (account?.type !== 'chatgpt') return json(res, 200, { authenticated: false, models: [] })
+      if (account?.type !== 'chatgpt') return json(res, 200, { authenticated: false, models: [], ...status })
       const models = (await server.models()).filter(model => model.hidden !== true).map(model => ({
         id: String(model.model ?? model.id),
         name: String(model.displayName ?? model.model ?? model.id),
+        ...typeof model.defaultReasoningEffort === 'string' ? { defaultEffort: model.defaultReasoningEffort } : {},
+        ...Array.isArray(model.supportedReasoningEfforts)
+          ? { efforts: model.supportedReasoningEfforts.map(entry => String((entry as Record<string, unknown>).reasoningEffort)) }
+          : {},
       }))
+      let limits: Record<string, unknown> | undefined
+      try {
+        const reply = await server.rateLimits()
+        limits = limitView(reply.rateLimits as Record<string, unknown> | undefined)
+        if (limits !== undefined) limits = { ...limits, ...typeof reply.ordinaryUsageAllowed === 'boolean' ? { allowed: reply.ordinaryUsageAllowed } : {} }
+      } catch {
+        // Quota reporting is best-effort; authorization still succeeds without it.
+      }
       return json(res, 200, {
         authenticated: true,
         email: typeof account.email === 'string' ? account.email : null,
         planType: typeof account.planType === 'string' ? account.planType : null,
         models,
+        ...limits === undefined ? {} : { limits },
+        ...status,
       })
     }
     if (req.method === 'POST' && path === `${PATH}/login`) {
       const result = await server.startChatGptLogin()
+      onChanged?.()
       return json(res, 200, { authUrl: result.authUrl, loginId: result.loginId })
     }
     if (req.method === 'POST' && path === `${PATH}/logout`) {
       await server.logout()
+      onChanged?.()
       return json(res, 200, { ok: true })
     }
     return json(res, 404, { error: 'Not found' })
@@ -80,10 +121,10 @@ export async function handleOAuthRequest(
   }
 }
 
-export function oauthRoute(server: AppServer): WebRoute {
+export function oauthRoute(server: AppServer, onChanged?: () => void): WebRoute {
   return {
     kind: 'prefix',
     path: PATH,
-    handler: (req, res) => handleOAuthRequest(server, req, res),
+    handler: (req, res) => handleOAuthRequest(server, req, res, onChanged),
   }
 }
