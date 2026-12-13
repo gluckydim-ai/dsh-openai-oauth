@@ -1,0 +1,19 @@
+name: Harness compatibility
+on:
+  push:
+    branches: ['compat/dsh-0.3.0']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --package-lock=false
+      - run: npm test
+      - run: npm pack --dry-run
