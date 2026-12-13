@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
-  CallId,
+  ToolCallId,
   LlmAdapter,
   LlmError,
   ReasoningEffortId,
@@ -293,7 +293,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
           for (const call of calls) {
             const index = nextIndex++
             const args = JSON.stringify(call.arguments ?? {})
-            const id = CallId(call.callId)
+            const id = ToolCallId(call.callId)
             yield { type: 'block-start', index, blockType: 'tool-call' }
             yield { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: args }
             yield {
