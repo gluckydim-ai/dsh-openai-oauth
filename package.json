@@ -1,6 +1,6 @@
 {
   "name": "dsh-openai-oauth",
-  "version": "0.4.0",
+  "version": "0.4.1-rc.1",
   "description": "DeepSeek Harness LLM provider for Codex models using managed ChatGPT OAuth",
   "type": "module",
   "main": "lib/index.js",
@@ -30,7 +30,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DGPisces/dsh-openai-oauth.git"
+    "url": "git+https://github.com/gluckydim-ai/dsh-openai-oauth.git"
   },
   "dsh": {
     "bundle": {
@@ -56,12 +56,12 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@openai/codex": "0.146.0"
+    "@openai/codex": "0.177.4"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-host-webserver": ">=0.1.0-rc.5",
-    "@deepseek-ai/dsh-llm": ">=0.1.0-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "react": "^18.2.0"
   },
   "peerDependenciesMeta": {
@@ -80,11 +80,11 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.1",
-    "@deepseek-ai/dsh-client-runtime": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-settings": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-slots": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-host-webserver": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-llm": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-client-runtime": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@types/node": "^24.3.0",
     "@types/react": "^18.3.24",
     "react": "^18.3.1",
