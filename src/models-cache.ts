@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 interface CacheModel {
   id?: unknown
+  slug?: unknown
   context_window?: unknown
   effective_context_window_percent?: unknown
 }
@@ -27,12 +28,14 @@ export function readContextWindows(home: string): Map<string, number> {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as { models?: unknown }
     if (!Array.isArray(parsed.models)) return windows
     for (const entry of parsed.models as CacheModel[]) {
-      if (typeof entry.id !== 'string' || typeof entry.context_window !== 'number') continue
+      // Codex 0.177+ writes `slug`; older caches used `id`.
+      const id = typeof entry.id === 'string' ? entry.id : entry.slug
+      if (typeof id !== 'string' || typeof entry.context_window !== 'number') continue
       const percent = typeof entry.effective_context_window_percent === 'number'
         ? entry.effective_context_window_percent
         : 100
       const usable = Math.floor(entry.context_window * percent / 100)
-      if (usable > 0) windows.set(entry.id, usable)
+      if (usable > 0) windows.set(id, usable)
     }
   } catch {
     return windows

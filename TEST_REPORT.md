@@ -264,3 +264,18 @@ T31–T37 и T46–T56 (заполнение контекста, compaction, и�
   (`list_subagent_models` → gpt-6.3-astra), живой субагент ответил `OK`.
 - Замечание: установленный `@deepseek-ai/dsh-subagent-codex` 0.3.0-rc.1 также получил
   `incompatible-version` при rc.2 — это отдельный плагин, не входящий в наш репозиторий.
+
+## 14. Контекстные окна моделей: поле slug в models_cache.json (2026-12-15)
+
+- При разборе ошибки переключения на gpt-6.3-astra (223757 estimated >= threshold 192864) обнаружено,
+  что `readContextWindows` искал только `entry.id`. В `D:\Work\DSH\.codex-runtime\models_cache.json`
+  Codex пишет `slug`, поэтому окна не читались и `resolveModel` возвращал `context: undefined`
+  до первого хода с `thread/tokenUsage/updated`.
+- Исправлено: принимаются и `slug`, и `id`; добавлен тест `tests/models-cache.test.mjs`.
+  После пересборки/перезагрузки адаптер отдаёт: gpt-6.3-astra — 258400, gpt-6.2-sol / gpt-6.1-terra /
+  gpt-6.1-sol — 475000, остальные — 258400.
+- Важно: ошибка «Cannot switch to openai-codex/gpt-6.3-astra: context compaction failed…» — это не
+  отказ плагина. Провайдер зарегистрирован; DSH перед сменой модели требует уложить текущую сессию
+  (223757 токенов) в порог целевой модели 192864 = 258400 − 65536 (резерв ответа). Компакция не
+  нашла безопасного диапазона. Обход: выбрать модель с окном 500k (gpt-6.2-sol / gpt-6.1-terra /
+  gpt-6.1-sol → 475000) либо начать новую сессию с gpt-6.3-astra; 26/26 тестов проходят.
