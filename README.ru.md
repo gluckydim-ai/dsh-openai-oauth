@@ -4,7 +4,7 @@
 Платный OpenAI API и ключ API не используются. Вход, хранение и обновление токенов выполняет
 официальный Codex CLI; плагин не читает и не копирует `auth.json`.
 
-Версия: 0.4.1-rc.1. Проверено с DeepSeek Harness 0.3.0-rc.1 (Desktop) и Codex CLI 0.177.4 на Windows x64.
+Версия: 0.4.1-rc.1. Проверено с DeepSeek Harness 0.3.0-rc.1 и 0.3.0-rc.2 (Desktop) и Codex CLI 0.177.4 на Windows x64.
 
 ## Что делает
 
