@@ -293,3 +293,19 @@ T31–T37 и T46–T56 (заполнение контекста, compaction, и�
   провайдер `openai-codex-work` зарегистрирован (не в whitelist субагентов → отказ политики, не unknown).
 - Миграция конфига: аккаунт `plus` → `D:\Work\DSH\.codex-runtime` (рабочий вход), аккаунт `work` →
   `D:\Work\DSH\.codex-work` (пустой, требует входа через Settings → OpenAI Codex).
+
+## 16. Второй аккаунт: ошибка sqlite migration 23 (2026-12-16)
+
+- Симптом: `openai-codex-work` → `Codex app-server exited with code 1: failed to migrate state DB at
+  D:\Work\DSH\.codex-work\state_5.sqlite: while executing migration 23: (code: 14) unable to open database file`.
+- Причина: миграция 23 — `PRAGMA auto_vacuum = INCREMENTAL` (Codex, `0023_drop_logs.sql`) — требует
+  временный файл SQLite. У процесса `TEMP=C:\Users\NAME~1\AppData\Local\Temp` (короткий 8.3-путь);
+  на свежем Codex home SQLite не открывает temp-файл. Проверено: тот же свежий home стартует, если
+  `TEMP/TMP` указывают на простой ASCII-путь (`D:\Work\DSH\.tmp`). `.codex-runtime` работал,
+  т.к. его БД была инициализирована раньше.
+- Исправление: `AppServer.startInner` и `login.ts` создают `<home>\tmp` и передают его как
+  `TEMP/TMP`; для не-ASCII home используется `%ProgramData%\dsh-openai-oauth\tmp` (если доступен).
+- Проверка: `npm run build` ok, 29/29 тестов; прямой вызов `handleOAuthRequest` по реальным home:
+  `plus auth=true models=9 plan=plus error=none`; `work auth=false models=0 error=none`.
+  16.12 плагин перезагружен (`application: applied`).
+- Следующий шаг для владельца: Settings → OpenAI Codex → «Второй аккаунт» → «Войти через ChatGPT».

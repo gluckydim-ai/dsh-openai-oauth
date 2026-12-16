@@ -151,10 +151,26 @@ export class AppServer {
   private async startInner(): Promise<void> {
     if (this.closed) throw new Error('Codex app-server was closed')
     await mkdir(this.home, { recursive: true, mode: 0o700 })
+    // SQLite migration 23 (PRAGMA auto_vacuum) needs a temp directory it can
+    // open. A short 8.3 path such as C:\Users\NAME~1\...Temp breaks it with
+    // SQLITE_CANTOPEN on a fresh Codex home, so point TEMP/TMP inside the home.
+    // Also prefer an ASCII temp path: SQLite cannot open temp files under a
+    // non-ASCII home (for example C:\Users\<кириллица>\...).
+    let temp = join(this.home, 'tmp')
+    if (process.platform === 'win32' && /[^\x20-\x7e]/.test(temp)) {
+      const fallback = join(process.env.ProgramData ?? 'C:\\ProgramData', 'dsh-openai-oauth', 'tmp')
+      try {
+        await mkdir(fallback, { recursive: true })
+        temp = fallback
+      } catch {
+        // Keep the home-local temp directory if ProgramData is not writable.
+      }
+    }
+    await mkdir(temp, { recursive: true })
     const launch = resolveCodexLaunch(this.executable)
     const child = spawn(launch.command, [...launch.prefix, ...CODEX_ARGS, 'app-server', '--stdio'], {
       cwd: this.cwd,
-      env: { ...launch.env, CODEX_HOME: this.home },
+      env: { ...launch.env, CODEX_HOME: this.home, TEMP: temp, TMP: temp },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })

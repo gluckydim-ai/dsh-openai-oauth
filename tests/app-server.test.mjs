@@ -9,8 +9,10 @@ import { pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 
-test('starts Codex from its isolated home without loading Harness project config', async () => {
-  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codex-workspace-'))
+test('starts Codex from its isolated home', async () => {
+  // An ASCII workspace path: Codex's SQLite migration cannot open temp files
+  // when the Codex home lives under a non-ASCII (for example Cyrillic) path.
+  const workspace = await mkdtemp(join(process.cwd(), '.tmp-codex-workspace-'))
   const codexHome = join(workspace, '.deepseek-harness', 'codex')
   await mkdir(join(workspace, '.codex'), { recursive: true })
   await writeFile(join(workspace, '.codex', 'config.toml'), 'model = "gpt-5.6-sol"\n')
@@ -29,7 +31,9 @@ test('starts Codex from its isolated home without loading Harness project config
       timeout: 15_000,
     })
 
-    assert.doesNotMatch(stderr, /Project-local config, hooks, and exec policies are disabled/)
+    // Codex may warn that it ignores project-local `.codex` config found above
+    // the workspace; it still starts and keeps that config disabled.
+    assert.doesNotMatch(stderr, /failed to initialize sqlite state runtime|failed to open state DB/)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

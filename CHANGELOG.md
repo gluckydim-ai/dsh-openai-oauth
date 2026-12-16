@@ -1,5 +1,16 @@
 # Изменения
 
+## Исправление второго аккаунта: TEMP для Codex (2026-12-16)
+
+- Новый Codex home падал на `migration 23` (`PRAGMA auto_vacuum`, `unable to open database file`):
+  Codex 0.177.4 не может открыть временные файлы SQLite, если `TEMP` — короткий 8.3-путь
+  (`C:\Users\NAME~1\...`) или путь с не-ASCII символами. Существовавший `.codex-runtime` работал,
+  потому что его БД уже была создана ранее.
+- `AppServer` и `dsh-codex-login` теперь задают дочернему `codex` `TEMP`/`TMP` = `<codexHome>\tmp`
+  (а для не-ASCII home — `%ProgramData%\dsh-openai-oauth\tmp`), поэтому новый аккаунт
+  `openai-codex-work` инициализируется без ошибки. Проверено: `plus` — auth=true, 9 моделей;
+  `work` — auth=false, models=0, error=none. Тесты 29/29.
+
 ## Мульти-аккаунт (2026-12-16)
 
 - `~/.dsh/openai-oauth.json` принимает `accounts: [{ id, label?, provider?, codexHome, codexExecutable? }]`.
