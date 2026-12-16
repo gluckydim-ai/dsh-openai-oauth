@@ -2,8 +2,18 @@ import type { Context } from '@deepseek-ai/cordis';
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 import { AppServer } from './app-server.js';
+import { type IntegrationSettings } from './settings.js';
 export declare const name = "llm-codex-app-server";
 export declare const inject: string[];
+export interface ResolvedAccount {
+    id: string;
+    label: string;
+    provider: string;
+    codexHome?: string;
+    codexExecutable?: string;
+}
+export declare function accountProviderId(id: string, index: number, override?: string): string;
+export declare function resolveAccounts(settings: IntegrationSettings): ResolvedAccount[];
 /**
  * Harness LLM adapter backed by the official Codex app-server.
  *
@@ -12,12 +22,14 @@ export declare const inject: string[];
  * dynamic-tool request is answered through the following Harness model step.
  */
 export declare class CodexAppServerAdapter extends LlmAdapter {
+    private readonly providerId;
+    private readonly displayName;
     private readonly server;
     private readonly sessions;
     private readonly contextWindows;
     private cacheContexts?;
     private modelsCache?;
-    constructor(server?: AppServer);
+    constructor(server?: AppServer, providerId?: string, displayName?: string);
     providerInfo(): {
         id: string;
         name: string;

@@ -64,62 +64,83 @@ function limitView(snapshot: Record<string, unknown> | undefined): Record<string
   }
 }
 
+export interface OAuthAccount {
+  id: string
+  label: string
+  provider: string
+  server: AppServer
+}
+
+async function accountStatus({ id, label, provider, server }: OAuthAccount) {
+  try {
+    const status = {
+      id, label, provider,
+      running: server.running === true,
+      ...server.version === undefined ? {} : { version: server.version },
+      sharedHome: server.sharedHome === true,
+    }
+    const account = await server.account(false)
+    if (account?.type !== 'chatgpt') return { authenticated: false, models: [], ...status }
+    const contexts = typeof server.homeDir === 'string' && server.homeDir.length > 0
+      ? readContextWindows(server.homeDir)
+      : new Map<string, number>()
+    const models = (await server.models()).filter(model => model.hidden !== true).map(model => ({
+      id: String(model.model ?? model.id),
+      name: String(model.displayName ?? model.model ?? model.id),
+      ...contexts.has(String(model.model ?? model.id))
+        ? { contextWindow: contexts.get(String(model.model ?? model.id)) }
+        : {},
+      ...typeof model.defaultReasoningEffort === 'string' ? { defaultEffort: model.defaultReasoningEffort } : {},
+      ...Array.isArray(model.supportedReasoningEfforts)
+        ? { efforts: model.supportedReasoningEfforts.map(entry => String((entry as Record<string, unknown>).reasoningEffort)) }
+        : {},
+    }))
+    let limits: Record<string, unknown> | undefined
+    try {
+      const reply = await server.rateLimits()
+      limits = limitView(reply.rateLimits as Record<string, unknown> | undefined)
+      if (limits !== undefined) limits = { ...limits, ...typeof reply.ordinaryUsageAllowed === 'boolean' ? { allowed: reply.ordinaryUsageAllowed } : {} }
+    } catch {
+      // Quota reporting is best-effort; authorization still succeeds without it.
+    }
+    return {
+      authenticated: true,
+      email: typeof account.email === 'string' ? account.email : null,
+      planType: typeof account.planType === 'string' ? account.planType : null,
+      models,
+      ...limits === undefined ? {} : { limits },
+      ...status,
+    }
+  } catch (error) {
+    return { id, label, provider, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export async function handleOAuthRequest(
-  server: Pick<AppServer, 'account' | 'models' | 'rateLimits' | 'startChatGptLogin' | 'logout' | 'running' | 'version' | 'sharedHome' | 'homeDir'>,
+  accounts: OAuthAccount[],
   req: IncomingMessage,
   res: ServerResponse,
-  onChanged?: () => void,
+  onChanged?: (accountId: string) => void,
 ): Promise<void> {
   if (!trusted(req)) return json(res, 403, { error: 'OAuth controls are available only from the local Harness UI.' })
-  const path = new URL(req.url ?? '/', 'http://localhost').pathname
   try {
-    if (req.method === 'GET' && path === PATH) {
-      const status = {
-        running: server.running === true,
-        ...server.version === undefined ? {} : { version: server.version },
-        sharedHome: server.sharedHome === true,
-      }
-      const account = await server.account(false)
-      if (account?.type !== 'chatgpt') return json(res, 200, { authenticated: false, models: [], ...status })
-      const contexts = typeof server.homeDir === 'string' && server.homeDir.length > 0
-        ? readContextWindows(server.homeDir)
-        : new Map<string, number>()
-      const models = (await server.models()).filter(model => model.hidden !== true).map(model => ({
-        id: String(model.model ?? model.id),
-        name: String(model.displayName ?? model.model ?? model.id),
-        ...contexts.has(String(model.model ?? model.id))
-          ? { contextWindow: contexts.get(String(model.model ?? model.id)) }
-          : {},
-        ...typeof model.defaultReasoningEffort === 'string' ? { defaultEffort: model.defaultReasoningEffort } : {},
-        ...Array.isArray(model.supportedReasoningEfforts)
-          ? { efforts: model.supportedReasoningEfforts.map(entry => String((entry as Record<string, unknown>).reasoningEffort)) }
-          : {},
-      }))
-      let limits: Record<string, unknown> | undefined
-      try {
-        const reply = await server.rateLimits()
-        limits = limitView(reply.rateLimits as Record<string, unknown> | undefined)
-        if (limits !== undefined) limits = { ...limits, ...typeof reply.ordinaryUsageAllowed === 'boolean' ? { allowed: reply.ordinaryUsageAllowed } : {} }
-      } catch {
-        // Quota reporting is best-effort; authorization still succeeds without it.
-      }
-      return json(res, 200, {
-        authenticated: true,
-        email: typeof account.email === 'string' ? account.email : null,
-        planType: typeof account.planType === 'string' ? account.planType : null,
-        models,
-        ...limits === undefined ? {} : { limits },
-        ...status,
-      })
+    const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://localhost')
+    const requested = searchParams.get('account')
+    if (req.method === 'GET' && path === PATH && requested === null) {
+      return json(res, 200, { accounts: await Promise.all(accounts.map(accountStatus)), default: accounts[0]?.id })
     }
+    const selected = requested === null ? accounts[0] : accounts.find(account => account.id === requested)
+    if (!selected) return json(res, 404, { error: 'Unknown account' })
+    const { server, id } = selected
+    if (req.method === 'GET' && path === PATH) return json(res, 200, await accountStatus(selected))
     if (req.method === 'POST' && path === `${PATH}/login`) {
       const result = await server.startChatGptLogin()
-      onChanged?.()
+      onChanged?.(id)
       return json(res, 200, { authUrl: result.authUrl, loginId: result.loginId })
     }
     if (req.method === 'POST' && path === `${PATH}/logout`) {
       await server.logout()
-      onChanged?.()
+      onChanged?.(id)
       return json(res, 200, { ok: true })
     }
     return json(res, 404, { error: 'Not found' })
@@ -128,10 +149,10 @@ export async function handleOAuthRequest(
   }
 }
 
-export function oauthRoute(server: AppServer, onChanged?: () => void): WebRoute {
+export function oauthRoute(accounts: OAuthAccount[], onChanged?: (accountId: string) => void): WebRoute {
   return {
     kind: 'prefix',
     path: PATH,
-    handler: (req, res) => handleOAuthRequest(server, req, res, onChanged),
+    handler: (req, res) => handleOAuthRequest(accounts, req, res, onChanged),
   }
 }

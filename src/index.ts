@@ -21,11 +21,41 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { AppServer, type ServerEvent } from './app-server.js'
 import { readContextWindows } from './models-cache.js'
+import { integrationSettings, type IntegrationSettings } from './settings.js'
 import { oauthRoute } from './oauth-http.js'
 
 export const name = 'llm-codex-app-server'
 export const inject = ['llm']
 const PROVIDER = 'openai-codex'
+export interface ResolvedAccount {
+  id: string
+  label: string
+  provider: string
+  codexHome?: string
+  codexExecutable?: string
+}
+
+export function accountProviderId(id: string, index: number, override?: string): string {
+  if (override && /^[a-z0-9][a-z0-9_-]*$/i.test(override)) return override
+  if (index === 0) return PROVIDER
+  return PROVIDER + '-' + id.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
+}
+
+export function resolveAccounts(settings: IntegrationSettings): ResolvedAccount[] {
+  if (!settings.accounts?.length) {
+    return [{ id: 'default', label: 'ChatGPT', provider: PROVIDER,
+      codexHome: settings.codexHome, codexExecutable: settings.codexExecutable }]
+  }
+  const seen = new Set<string>()
+  return settings.accounts.map((account, index) => {
+    const base = accountProviderId(account.id, index, account.provider)
+    let provider = base
+    for (let suffix = 2; seen.has(provider); suffix++) provider = base + '-' + suffix
+    seen.add(provider)
+    return { ...account, provider, label: account.label || 'OpenAI Codex — ' + account.id }
+  })
+}
+
 const REPLAY_KIND = 'codex-app-server'
 /** Prompt used when a rebuilt Codex thread already carries the pending tool output. */
 const CONTINUATION = 'Continue based on the tool results above.'
@@ -164,11 +194,11 @@ function historyItems(history: readonly MessageLike[]): Record<string, unknown>[
 }
 
 /** Read the replay thread state carried by the last assistant message from this adapter. */
-function replayOf(options: GenerateOptions): { threadId: string, tools: string } | undefined {
+function replayOf(options: GenerateOptions, provider: string): { threadId: string, tools: string } | undefined {
   for (let index = options.messages.length - 1; index >= 0; index -= 1) {
     const message = options.messages[index] as MessageLike & { source?: Record<string, unknown> }
     if (message.role !== 'assistant' || message.source?.kind !== 'model') continue
-    if (message.source.provider !== PROVIDER) continue
+    if (message.source.provider !== provider) continue
     const replay = message.source.replayState as { response?: Record<string, unknown> } | undefined
     const response = replay?.response
     if (response?.kind !== REPLAY_KIND || typeof response.threadId !== 'string') return undefined
@@ -223,13 +253,17 @@ export class CodexAppServerAdapter extends LlmAdapter {
   private cacheContexts?: Map<string, number>
   private modelsCache?: Record<string, unknown>[]
 
-  constructor(server = new AppServer()) {
+  constructor(
+    server = new AppServer(),
+    private readonly providerId = PROVIDER,
+    private readonly displayName = 'OpenAI Codex (ChatGPT)',
+  ) {
     super()
     this.server = server
   }
 
   override providerInfo(): { id: string; name: string } {
-    return { id: PROVIDER, name: 'OpenAI Codex (ChatGPT)' }
+    return { id: this.providerId, name: this.displayName }
   }
 
   /** Whether the app-server process of the last request is still alive. */
@@ -263,7 +297,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
       throw error
     }
     return models.map(model => ({
-      provider: PROVIDER,
+      provider: this.providerId,
       id: String(model.model ?? model.id),
       name: String(model.displayName ?? model.model ?? model.id),
       description: typeof model.description === 'string' ? model.description : undefined,
@@ -337,7 +371,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
     tools: string,
     history: readonly MessageLike[],
   ): Promise<Session | undefined> {
-    const replay = replayOf(options)
+    const replay = replayOf(options, this.providerId)
     if (replay === undefined || replay.tools !== tools) return undefined
     try {
       const threadId = await this.server.resumeThread(replay.threadId, { model: options.model })
@@ -351,7 +385,7 @@ export class CodexAppServerAdapter extends LlmAdapter {
   }
 
   private async session(options: GenerateOptions): Promise<Session> {
-    const key = sessionKey(options)
+    const key = this.providerId + ':' + sessionKey(options)
     const tools = toolFingerprint(options)
     const { history } = splitTurn(options)
     const existing = this.sessions.get(key)
@@ -570,13 +604,24 @@ export class CodexAppServerAdapter extends LlmAdapter {
 }
 
 export function apply(ctx: Context): void {
-  const server = new AppServer()
-  const adapter = new CodexAppServerAdapter(server)
-  ctx.llm.registerAdapter([PROVIDER], adapter)
-  ctx.effect(() => () => server.close(), 'llm-codex-app-server.close')
+  const settings = integrationSettings()
+  const controllers = resolveAccounts(settings).map(account => {
+    const server = new AppServer({
+      home: account.codexHome,
+      executable: account.codexExecutable ?? settings.codexExecutable,
+    })
+    const displayName = account.label === 'ChatGPT' ? 'OpenAI Codex (ChatGPT)'
+      : account.label.startsWith('OpenAI Codex — ') ? account.label : 'OpenAI Codex — ' + account.label
+    const adapter = new CodexAppServerAdapter(server, account.provider, displayName)
+    ctx.llm.registerAdapter([account.provider], adapter)
+    return { ...account, server, adapter }
+  })
+  ctx.effect(() => () => {
+    for (const { server } of controllers) server.close()
+  }, 'llm-codex-app-server.close')
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(
-      () => webCtx.webServer.register(oauthRoute(server, () => adapter.refresh())),
+      () => webCtx.webServer.register(oauthRoute(controllers, id => controllers.find(a => a.id === id)?.adapter.refresh())),
       'llm-codex-app-server.oauth-route',
     )
   })

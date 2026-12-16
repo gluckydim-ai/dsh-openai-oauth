@@ -46,6 +46,27 @@ npm pack
 `~/.codex`, пока в собственном каталоге плагина нет входа. Переопределение — переменная
 `DSH_CODEX_HOME`.
 
+## Несколько аккаунтов
+
+Допишите массив `accounts` в `%USERPROFILE%\.dsh\openai-oauth.json` и перезагрузите плагин
+(Plugin Manager → включить/переключить):
+
+```json
+{
+  "accounts": [
+    { "id": "plus", "label": "ChatGPT Plus", "codexHome": "D:\\Work\\DSH\\.codex-runtime" },
+    { "id": "work", "label": "Второй аккаунт", "codexHome": "D:\\Work\\DSH\\.codex-work" }
+  ]
+}
+```
+
+- Первый аккаунт получает провайдера `openai-codex`, каждый следующий — `openai-codex-<id>`
+  (например `openai-codex-work`), поэтому аккаунты видны в списке моделей раздельно.
+- У каждого аккаунта свой каталог Codex (свой вход, токены и лимиты). Войдите в каждый через
+  **Settings → OpenAI Codex → Войти через ChatGPT** (или `codex login` с `CODEX_HOME` этого каталога).
+- Необязательные поля аккаунта: `provider` (явный id провайдера) и `codexExecutable`.
+- Если `accounts` нет, работает прежняя схема с одним `codexHome`.
+
 ## Настройки окружения
 
 | Переменная | Смысл |

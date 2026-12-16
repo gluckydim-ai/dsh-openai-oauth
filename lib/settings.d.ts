@@ -1,5 +1,13 @@
+export interface AccountSettings {
+    id: string;
+    label?: string;
+    provider?: string;
+    codexHome: string;
+    codexExecutable?: string;
+}
 /** Optional local overrides for the Codex integration. */
 export interface IntegrationSettings {
+    accounts?: AccountSettings[];
     /** Codex home directory; overrides environment and discovery. */
     codexHome?: string;
     /** Codex executable path; overrides environment and discovery. */

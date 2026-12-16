@@ -279,3 +279,17 @@ T31–T37 и T46–T56 (заполнение контекста, compaction, и�
   (223757 токенов) в порог целевой модели 192864 = 258400 − 65536 (резерв ответа). Компакция не
   нашла безопасного диапазона. Обход: выбрать модель с окном 500k (gpt-6.2-sol / gpt-6.1-terra /
   gpt-6.1-sol → 475000) либо начать новую сессию с gpt-6.3-astra; 26/26 тестов проходят.
+
+## 15. Мульти-аккаунт (2026-12-16)
+
+- Конфиг `~/.dsh/openai-oauth.json`: массив `accounts` (id, label, codexHome, опц. provider/codexExecutable).
+  Первый аккаунт — провайдер `openai-codex`, следующие — `openai-codex-<id>`; дубликаты получают суффикс.
+- На каждый аккаунт: свой `AppServer` (свой Codex home), свой адаптер; ключи сессий и replay учитывают
+  провайдера. OAuth-маршрут: `GET /api/codex-oauth` → `{accounts, default}`, `?account=<id>` для
+  одного аккаунта; login/logout — `POST ...?account=<id>`. Ошибка одного аккаунта локализуется.
+- UI: карточка на каждый аккаунт (статус, e-mail, план, лимиты, модели, вход/выход/обновление).
+- Проверка: `npm run build` — exit 0; `tests/*.test.mjs` — 29/29. В живом rc.2 после перезагрузки
+  плагина: `list_subagent_models` → `openai-codex — OpenAI Codex — ChatGPT Plus`;
+  провайдер `openai-codex-work` зарегистрирован (не в whitelist субагентов → отказ политики, не unknown).
+- Миграция конфига: аккаунт `plus` → `D:\Work\DSH\.codex-runtime` (рабочий вход), аккаунт `work` →
+  `D:\Work\DSH\.codex-work` (пустой, требует входа через Settings → OpenAI Codex).

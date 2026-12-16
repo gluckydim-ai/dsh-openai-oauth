@@ -127,18 +127,17 @@ window.__ModuleLoader__.load({
     }
 
     function OpenAiOAuthSection() {
-      const [status, setStatus] = React.useState(undefined)
-      const [busy, setBusy] = React.useState(false)
-      const [waiting, setWaiting] = React.useState(false)
-      const [authUrl, setAuthUrl] = React.useState(undefined)
+      const [accounts, setAccounts] = React.useState(undefined)
+      const [waitingIds, setWaitingIds] = React.useState([])
       const [error, setError] = React.useState(undefined)
+      const waiting = waitingIds.length > 0
 
       const refresh = React.useCallback(async () => {
         try {
           const next = await request('')
-          setStatus(next)
+          setAccounts(next.accounts)
+          setWaitingIds(ids => ids.filter(id => next.accounts.some(a => a.id === id && !a.authenticated)))
           setError(undefined)
-          if (next.authenticated) { setWaiting(false); setAuthUrl(undefined) }
           return next
         } catch (reason) {
           setError(reason instanceof Error ? reason.message : String(reason))
@@ -153,16 +152,34 @@ window.__ModuleLoader__.load({
         return () => { window.clearInterval(timer) }
       }, [refresh, waiting])
 
+      return h('section', { style: styles.section },
+        h('h2', { style: styles.title }, copy.title),
+        h('p', { style: styles.intro }, copy.intro),
+        error ? h('div', { style: styles.error }, error,
+          h('button', { style: styles.button, onClick: refresh }, copy.refresh)) : null,
+        !accounts ? (error ? null : copy.loading)
+          : accounts.length === 0 ? (ru ? 'Аккаунты не настроены' : 'No accounts configured')
+          : accounts.map(status => h(AccountCard, {
+            key: status.id, status, refresh, waiting: waitingIds.includes(status.id),
+            onLogin: () => setWaitingIds(ids => [...ids, status.id]),
+          })))
+    }
+
+    function AccountCard({ status, refresh, waiting, onLogin }) {
+      const query = '?account=' + encodeURIComponent(status.id)
+      const [busy, setBusy] = React.useState(false)
+      const [authUrl, setAuthUrl] = React.useState(undefined)
+      const [error, setError] = React.useState(undefined)
+
       const login = async () => {
         setBusy(true)
         setError(undefined)
         try {
-          const result = await request('/login', 'POST')
+          const result = await request('/login' + query, 'POST')
           if (typeof result.authUrl !== 'string') throw new Error('Codex did not return an authentication URL.')
           setAuthUrl(result.authUrl)
-          setWaiting(true)
-          const popup = window.open(result.authUrl, '_blank')
-          if (popup) popup.opener = null
+          onLogin()
+          window.open(result.authUrl, '_blank', 'noopener')
         } catch (reason) {
           setError(reason instanceof Error ? reason.message : String(reason))
         } finally {
@@ -175,7 +192,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(undefined)
         try {
-          await request('/logout', 'POST')
+          await request('/logout' + query, 'POST')
           await refresh()
         } catch (reason) {
           setError(reason instanceof Error ? reason.message : String(reason))
@@ -184,14 +201,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      if (status === undefined) return h('section', { style: styles.section }, h('p', { style: styles.meta }, copy.loading))
-
       const connected = status.authenticated === true
       const limits = status.limits || undefined
       const models = Array.isArray(status.models) ? status.models : []
-      return h('section', { style: styles.section },
-        h('h2', { style: styles.title }, copy.title),
-        h('p', { style: styles.intro }, copy.intro),
+      return h('section', null,
+        h('h3', null, status.label, ' ', h('code', { style: styles.tag }, status.provider)),
+        status.error ? h('p', { style: styles.error, role: 'alert' }, status.error) : null,
         h('div', { style: styles.card },
           h('div', { style: styles.row },
             h('div', null,
@@ -217,7 +232,7 @@ window.__ModuleLoader__.load({
                 onClick: () => { void login() },
               }, waiting ? copy.waiting : copy.login),
             h('button', { type: 'button', style: styles.button, disabled: busy, onClick: () => { void refresh() } }, copy.refresh)),
-          authUrl === undefined ? null : h('p', { style: styles.meta },
+          !waiting || authUrl === undefined ? null : h('p', { style: styles.meta },
             copy.popup, ' ', h('a', { href: authUrl, target: '_blank', rel: 'noreferrer' }, authUrl)),
           waiting ? h('p', { style: styles.hint }, copy.signInHint) : null,
           error === undefined ? null : h('p', { style: styles.error, role: 'alert' }, `${copy.error}: ${error}`)),
